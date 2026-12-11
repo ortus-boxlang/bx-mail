@@ -30,7 +30,6 @@ import java.util.regex.Pattern;
 
 import org.apache.commons.mail2.core.EmailException;
 import org.apache.commons.mail2.jakarta.Email;
-import org.apache.commons.mail2.jakarta.EmailAttachment;
 import org.apache.commons.mail2.jakarta.MultiPartEmail;
 import org.apache.commons.mail2.jakarta.SimpleEmail;
 import org.apache.commons.mail2.jakarta.util.IDNEmailAddressConverter;
@@ -48,6 +47,7 @@ import jakarta.mail.internet.MimeBodyPart;
 import jakarta.mail.internet.MimeMultipart;
 import jakarta.mail.util.ByteArrayDataSource;
 import ortus.boxlang.runtime.BoxRuntime;
+import ortus.boxlang.runtime.cache.providers.ICacheProvider;
 import ortus.boxlang.runtime.context.IBoxContext;
 import ortus.boxlang.runtime.context.RequestBoxContext;
 import ortus.boxlang.runtime.dynamic.ExpressionInterpreter;
@@ -461,34 +461,16 @@ public class MailUtil {
 		    .forEach( param -> {
 			    Path filePath = Path.of( param.getAsString( Key.file ) );
 			    try {
-				    if ( !attributes.getAsBoolean( MailKeys.sign ) && !attributes.getAsBoolean( MailKeys.encrypt ) ) {
-					    // Simple attachment - no encryption or signing
-					    EmailAttachment attachment = new EmailAttachment();
-					    attachment.setPath( filePath.toAbsolutePath().toString() );
-					    attachment.setDisposition( param.get( MailKeys.disposition ) != null ? param.getAsString( MailKeys.disposition ) : Part.ATTACHMENT );
-					    if ( param.containsKey( MailKeys.fileName ) ) {
-						    attachment.setName( param.getAsString( MailKeys.fileName ) );
-					    }
-					    if ( param.get( Key.description ) != null ) {
-						    attachment.setDescription( param.getAsString( Key.description ) );
-					    }
-					    message.attach( attachment );
-				    } else {
-					    // Mime attachments for signed or encrypted content
-					    attributes.keySet().stream()
-					        .forEach( key -> param.putIfAbsent( key, attributes.get( key ) ) );
-					    appendMessagePart(
-					        message,
-					        FileSystemUtil.read( param.getAsString( Key.file ) ),
-					        Files.probeContentType( filePath ),
-					        attributes.getAsString( Key.charset ),
-					        param
-					    );
-				    }
-
-			    } catch ( EmailException e ) {
-				    throw new BoxRuntimeException(
-				        "An exception occured while attempting to attach the file " + filePath.toAbsolutePath().toString() + ". " + e.getMessage(), e );
+				    // Never use MultiPartEmail.attach(): it RFC 2047-encodes the name, which corrupts long non-ASCII names (BL-2742)
+				    attributes.keySet().stream()
+				        .forEach( key -> param.putIfAbsent( key, attributes.get( key ) ) );
+				    appendMessagePart(
+				        message,
+				        FileSystemUtil.read( param.getAsString( Key.file ) ),
+				        Files.probeContentType( filePath ),
+				        attributes.getAsString( Key.charset ),
+				        param
+				    );
 			    } catch ( IOException e ) {
 				    throw new BoxIOException( e );
 			    }
@@ -1152,7 +1134,7 @@ public class MailUtil {
 		IStruct	moduleSettings	= runtime.getModuleService().getModuleSettings( MailKeys._MODULE_NAME );
 		Boolean	spoolEnable		= attributes.getAsBoolean( MailKeys.spoolEnable );
 		String	priority		= attributes.getAsString( Key.priority );
-		String	messageId		= null;
+		String	messageId		= UUID.randomUUID().toString();
 		if ( spoolEnable == null ) {
 			spoolEnable = moduleSettings.getAsBoolean( MailKeys.spoolEnable );
 		}
@@ -1162,20 +1144,32 @@ public class MailUtil {
 			spoolEnable = false;
 		}
 
+		final boolean spooled = spoolEnable;
+		MailEvents.announce( MailEvents.ON_INVOCATION, () -> Struct.of(
+		    "id", messageId,
+		    "spooled", spooled,
+		    "attributes", MailEvents.safeAttributes( attributes ),
+		    "summary", MailEvents.summarize( message )
+		) );
+
 		if ( spoolEnable ) {
-			messageId = UUID.randomUUID().toString();
-			IStruct emailData = Struct.of(
+			IStruct			emailData	= Struct.of(
 			    Key.message, emailToSerializableStruct( message, attributes ),
 			    Key.priority, priority,
 			    Key.attributes, attributes,
 			    MailKeys.mailServers, getMailServers( context, attributes )
 			);
-			runtime.getCacheService().getCache( spoolCache ).set(
+			ICacheProvider	unsent		= runtime.getCacheService().getCache( spoolCache );
+			unsent.set(
 			    messageId,
 			    emailData
 			);
+			MailEvents.announce( MailEvents.ON_SPOOLED, () -> Struct.of(
+			    "id", messageId,
+			    "queueDepth", unsent.getSize()
+			) );
 		} else {
-			String messageRef = sendMessage( getMailServers( context, attributes ), attributes, message );
+			String messageRef = sendMessage( getMailServers( context, attributes ), attributes, message, messageId, false );
 
 			if ( attributes.get( MailKeys.messageVariable ) != null ) {
 				ExpressionInterpreter.setVariable(
@@ -1551,7 +1545,12 @@ public class MailUtil {
 				bodyPart.setDisposition( data.getAsString( MailKeys.disposition ) );
 			}
 			if ( data.containsKey( MailKeys.fileName ) && data.get( MailKeys.fileName ) != null ) {
-				bodyPart.setFileName( data.getAsString( MailKeys.fileName ) );
+				String fileName = data.getAsString( MailKeys.fileName );
+				// Entries spooled by <= 1.4.14 hold an RFC 2047 encoded-word name; decode it so Jakarta Mail can apply RFC 2231 (BL-2742)
+				if ( fileName.startsWith( "=?" ) ) {
+					fileName = jakarta.mail.internet.MimeUtility.decodeText( fileName );
+				}
+				bodyPart.setFileName( fileName );
 			}
 			if ( data.containsKey( MailKeys.contentID ) && data.get( MailKeys.contentID ) != null ) {
 				bodyPart.setContentID( data.getAsString( MailKeys.contentID ) );
@@ -1690,7 +1689,8 @@ public class MailUtil {
 				email.setSubject( emailData.getAsString( MailKeys.subject ) );
 			}
 
-			if ( emailData.get( Key.content ) != null && !"multipart".equals( emailType ) ) {
+			if ( emailData.get( Key.content ) != null
+			    && ( !"multipart".equals( emailType ) || emailData.get( MailKeys.emailBody ) == null ) ) {
 				String contentType = emailData.getAsString( MailKeys.contentType );
 				email.setContent( emailData.get( Key.content ), contentType );
 			}
@@ -1781,6 +1781,21 @@ public class MailUtil {
 	}
 
 	public static String sendMessage( Array mailServers, IStruct attributes, Email message ) {
+		return sendMessage( mailServers, attributes, message, UUID.randomUUID().toString(), false );
+	}
+
+	/**
+	 * Sends a message through the configured mail servers, with failover, and announces the result and every failed attempt.
+	 *
+	 * @param mailServers the servers, in the order to try them
+	 * @param attributes  the mail attributes
+	 * @param message     the message
+	 * @param id          the identifier of the message in the events and in the spool
+	 * @param fromSpool   true when the spool task is sending a spooled message
+	 *
+	 * @return the message id given by the server
+	 */
+	public static String sendMessage( Array mailServers, IStruct attributes, Email message, String id, boolean fromSpool ) {
 		if ( logger.isTraceEnabled() ) {
 			String sanitizedMailServersString = mailServers.stream()
 			    .map( StructCaster::cast )
@@ -1798,11 +1813,15 @@ public class MailUtil {
 		String messageId = null;
 		try {
 			// try with our primary mail server
-			MailUtil.setMessageServer( StructCaster.cast( mailServers.get( 0 ) ), attributes, message );
+			IStruct primary = StructCaster.cast( mailServers.get( 0 ) );
+			MailUtil.setMessageServer( primary, attributes, message );
+			long started = System.nanoTime();
 			try {
 				messageId = message.send();
 				deleteAttachmentsIfRequested( attributes );
+				announceSent( id, messageId, 1, false, fromSpool, primary, started );
 			} catch ( EmailException ee ) {
+				announceError( id, 1, fromSpool, primary, ee, started, mailServers.size() > 1 );
 				// if that fails, try any additional mail servers defined
 				if ( logger.isWarnEnabled() ) {
 					String warnMessage = "Primary mail server failed to send message.";
@@ -1817,11 +1836,15 @@ public class MailUtil {
 						// Create a fresh email object for each failover attempt to avoid session initialization conflicts
 						Email	failoverMessage		= cloneEmailMessage( message, attributes );
 						MailUtil.setMessageServer( serverProperties, attributes, failoverMessage );
+						int		attempt			= i + 1;
+						long	attemptStarted	= System.nanoTime();
 						try {
 							messageId = failoverMessage.send();
 							deleteAttachmentsIfRequested( attributes );
+							announceSent( id, messageId, attempt, true, fromSpool, serverProperties, attemptStarted );
 							break;
 						} catch ( EmailException eee ) {
+							announceError( id, attempt, fromSpool, serverProperties, eee, attemptStarted, i + 1 < mailServers.size() );
 							logger.warn( "Failover mail server " + serverProperties.getAsString( Key.server )
 							    + " also failed to send the message. Error: " + eee.getMessage(), eee );
 							// continue to next server
@@ -1836,5 +1859,42 @@ public class MailUtil {
 		} catch ( Exception e ) {
 			throw new BoxRuntimeException( "Message failed to send. " + e.getMessage(), e );
 		}
+	}
+
+	private static void announceSent( String id, String messageId, int attempt, boolean failover, boolean fromSpool, IStruct server, long startedNanos ) {
+		if ( !MailEvents.listening( MailEvents.ON_SENT ) ) {
+			return;
+		}
+		long	elapsed	= System.nanoTime() - startedNanos;
+		long	ms		= elapsed / 1_000_000L;
+		MailEvents.announce( MailEvents.ON_SENT, () -> Struct.of(
+		    "id", id,
+		    "messageId", messageId,
+		    "attempt", attempt,
+		    "failover", failover,
+		    "fromSpool", fromSpool,
+		    "server", MailEvents.describeServer( server ),
+		    "ms", ms,
+		    "durationNanos", elapsed
+		) );
+	}
+
+	private static void announceError( String id, int attempt, boolean fromSpool, IStruct server, Exception error, long startedNanos, boolean willFailover ) {
+		if ( !MailEvents.listening( MailEvents.ON_ERROR ) ) {
+			return;
+		}
+		long	elapsed	= System.nanoTime() - startedNanos;
+		long	ms		= elapsed / 1_000_000L;
+		MailEvents.announce( MailEvents.ON_ERROR, () -> Struct.of(
+		    "id", id,
+		    "attempt", attempt,
+		    "fromSpool", fromSpool,
+		    "server", MailEvents.describeServer( server ),
+		    "error", String.valueOf( error.getMessage() ),
+		    "errorType", error.getClass().getSimpleName(),
+		    "willFailover", willFailover,
+		    "ms", ms,
+		    "durationNanos", elapsed
+		) );
 	}
 }
