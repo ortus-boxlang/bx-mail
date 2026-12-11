@@ -47,10 +47,10 @@ import jakarta.mail.internet.MimeBodyPart;
 import jakarta.mail.internet.MimeMultipart;
 import jakarta.mail.util.ByteArrayDataSource;
 import ortus.boxlang.runtime.BoxRuntime;
+import ortus.boxlang.runtime.cache.providers.ICacheProvider;
 import ortus.boxlang.runtime.context.IBoxContext;
 import ortus.boxlang.runtime.context.RequestBoxContext;
 import ortus.boxlang.runtime.dynamic.ExpressionInterpreter;
-import ortus.boxlang.runtime.cache.providers.ICacheProvider;
 import ortus.boxlang.runtime.dynamic.casters.BooleanCaster;
 import ortus.boxlang.runtime.dynamic.casters.IntegerCaster;
 import ortus.boxlang.runtime.dynamic.casters.StringCaster;
@@ -1689,7 +1689,8 @@ public class MailUtil {
 				email.setSubject( emailData.getAsString( MailKeys.subject ) );
 			}
 
-			if ( emailData.get( Key.content ) != null && !"multipart".equals( emailType ) ) {
+			if ( emailData.get( Key.content ) != null
+			    && ( !"multipart".equals( emailType ) || emailData.get( MailKeys.emailBody ) == null ) ) {
 				String contentType = emailData.getAsString( MailKeys.contentType );
 				email.setContent( emailData.get( Key.content ), contentType );
 			}

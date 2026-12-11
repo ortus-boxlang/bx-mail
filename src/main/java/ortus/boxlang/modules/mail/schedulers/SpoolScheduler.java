@@ -152,13 +152,17 @@ public class SpoolScheduler extends BaseScheduler {
 				if ( attempt.isPresent() ) {
 					processEntry( key, attempt.get(), cache, bounced, result );
 				} else {
-					// The key was present in the enumeration but not in the cache. This can
-					// happen if another process cleared it between the enumeration and the
-					// get() call. Log it and continue.
-					logger.warn( String.format(
-					    "Spool entry [%s] was enumerated but could not be retrieved from the cache. It may have been cleared by another process.",
-					    key
-					) );
+					// If the file still exists, it is unreadable
+					// and must be moved out of the spool; otherwise, it was cleared elsewhere.
+					Path source = Path.of( moduleSettings.getAsString( MailKeys.spoolDirectory ), key + cacheFileExtension );
+					if ( Files.exists( source ) ) {
+						bounceUnreadableEntry( key, "cache entry could not be deserialized", cache, result );
+					} else {
+						logger.warn( String.format(
+						    "Spool entry [%s] was enumerated but could not be retrieved from the cache. It may have been cleared by another process.",
+						    key
+						) );
+					}
 				}
 			} catch ( Exception e ) {
 				// A corrupt entry (or any read failure) must not abort the drain of the

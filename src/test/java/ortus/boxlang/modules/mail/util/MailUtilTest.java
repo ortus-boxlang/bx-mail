@@ -604,6 +604,36 @@ public class MailUtilTest {
 		assertFalse( rendered.contains( "=FC" ), rendered );
 	}
 
+	@DisplayName( "It keeps a single text part's body across the spool round trip when it is stored as flat content" )
+	@Test
+	public void testSingleTextPartBodySurvivesSpoolRoundTrip() throws Exception {
+		// A single <mailpart type="text"> with no attachments is applied via
+		// setContent(String, String) on a MultiPartEmail, so its body lives in the base
+		// "content" field while "emailBody" stays null. It must survive the spool
+		// serialize -> deserialize round trip.
+		String			body			= "Hello from a single spooled text part";
+		MultiPartEmail	originalEmail	= new MultiPartEmail();
+		originalEmail.setFrom( "sender@example.com" );
+		originalEmail.addTo( "recipient@example.com" );
+		originalEmail.setSubject( "Single text part spool round trip" );
+		originalEmail.setCharset( "UTF-8" );
+		originalEmail.setContent( body, "text/plain" );
+
+		IStruct serializedData = MailUtil.emailToSerializableStruct( originalEmail, Struct.of( Key.charset, "UTF-8" ) );
+		assertEquals( "multipart", serializedData.getAsString( MailKeys.emailType ) );
+		assertEquals( body, serializedData.get( Key.content ) );
+		assertFalse( serializedData.containsKey( MailKeys.emailBody ) );
+
+		MultiPartEmail deserializedEmail = ( MultiPartEmail ) MailUtil.emailFromSerializableStruct( serializedData );
+		deserializedEmail.setHostName( "localhost" );
+		deserializedEmail.buildMimeMessage();
+		java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+		deserializedEmail.getMimeMessage().writeTo( out );
+		String rendered = out.toString( StandardCharsets.ISO_8859_1 );
+
+		assertTrue( rendered.contains( body ), rendered );
+	}
+
 	@DisplayName( "It keeps Content-Type parameters of text parts and text attachments across the spool round trip (BL-2708)" )
 	@Test
 	public void testContentTypeParametersSurviveSpoolRoundTrip() throws Exception {
