@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.16] - 2026-12-11
+
 ### Added
 
 - Interception points that follow every message: `onMailInvocation`, `onMailSpooled`, `onMailSent`, `onMailError`, `onMailBounce` and `onMailSpoolRun`. The four points that were declared but never announced now fire, and three are new. Every payload carries `at` and `nanos`, and a duration in `ms` comes with `durationNanos`. Payloads are plain structs without passwords and are built only when something listens. See the readme.
@@ -184,7 +186,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - First iteration of this module
 
-[unreleased]: https://github.com/ortus-boxlang/bx-mail/compare/v1.4.15...HEAD
+[unreleased]: https://github.com/ortus-boxlang/bx-mail/compare/v1.4.16...HEAD
+[1.4.16]: https://github.com/ortus-boxlang/bx-mail/compare/v1.4.15...v1.4.16
 [1.4.15]: https://github.com/ortus-boxlang/bx-mail/compare/v1.4.14...v1.4.15
 [1.4.14]: https://github.com/ortus-boxlang/bx-mail/compare/v1.4.13...v1.4.14
 [1.4.13]: https://github.com/ortus-boxlang/bx-mail/compare/v1.4.12...v1.4.13
